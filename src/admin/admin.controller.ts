@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Res, UseGuards } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -6,7 +6,8 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { UserRole } from '../users/schemas/user.schema';
 import { BillingService } from '../billing/billing.service';
 import { GetBillisDto } from '../billing/dto/get-bills.dto';
-import { Query } from '@nestjs/common';
+import { ExportAccountantBillingDto } from '../billing/dto/export-accountant-billing.dto';
+import type { Response } from 'express';
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -32,6 +33,23 @@ export class AdminController {
       page: Number(getBillisDto.page),
       limit: Number(getBillisDto.limit),
     };
+  }
+
+  @Get('billing/export-csv')
+  @Roles(UserRole.ADMIN, UserRole.ACCOUNTANT)
+  async exportBillingCsv(
+    @Query() query: ExportAccountantBillingDto,
+    @Res() res: Response,
+  ) {
+    try {
+      await this.billingService.writeAccountantCategoryCsv(query, res);
+    } catch (error) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      throw error;
+    }
   }
 
   @Get('dashboard/stats')
