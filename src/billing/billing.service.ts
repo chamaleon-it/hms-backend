@@ -38,6 +38,18 @@ import {
 import configuration from 'src/config/configuration';
 import { resolveSaleLine } from 'src/pharmacy/sale-line';
 import { pharmacySaleReceipts } from './pharmacy-receipt';
+import type { Response } from 'express';
+import { ExportAccountantBillingDto } from './dto/export-accountant-billing.dto';
+import {
+  accountantCsvHeaderLine,
+  accountantCsvRecord,
+  accountantExportFilename,
+  buildAccountantExportPipeline,
+  categoryFromCreator,
+  selectExportRow,
+  type AggregateExportBill,
+  type ExportUser,
+} from './accountant-export';
 
 @Injectable()
 export class BillingService {
@@ -766,6 +778,61 @@ export class BillingService {
     }
 
     return { data, total };
+  }
+
+  /**
+   * One aggregation for the accountant category CSVs. Date, payment method,
+   * search, and patient type are applied in the pipeline. Doctor, status,
+   * therapist, and category are applied while the cursor is written out, so
+   * the browser never receives the bill list.
+   */
+  async writeAccountantCategoryCsv(
+    query: ExportAccountantBillingDto,
+    res: Response,
+  ) {
+    const pipeline = buildAccountantExportPipeline(query);
+    const cursor = this.billingModel
+      .aggregate(pipeline as unknown as mongoose.PipelineStage[])
+      .allowDiskUse(true)
+      .cursor({ batchSize: 300 });
+    const house = configuration();
+    const infer = (user: ExportUser) =>
+      categoryFromCreator(user, {
+        labId: house.in_house_lab_id,
+        pharmacyId: house.in_house_pharmacy_id,
+        receptionId: house.in_house_reception_id,
+      });
+
+    const writeLine = (line: string) =>
+      new Promise<void>((resolve, reject) => {
+        const ok = res.write(`${line}\n`);
+        if (ok) {
+          resolve();
+          return;
+        }
+        res.once('drain', () => resolve());
+        res.once('error', reject);
+      });
+
+    try {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${accountantExportFilename(query.category)}"`,
+      );
+      res.status(200);
+      await writeLine(`\uFEFF${accountantCsvHeaderLine(query.category)}`);
+      let index = 0;
+      for await (const doc of cursor) {
+        const row = selectExportRow(doc as AggregateExportBill, query, infer);
+        if (!row) continue;
+        index += 1;
+        await writeLine(accountantCsvRecord(query.category, row, index));
+      }
+      res.end();
+    } finally {
+      await cursor.close();
+    }
   }
 
   /**

@@ -109,3 +109,5 @@ export class Billing {
 }
 
 export const BillingSchema = SchemaFactory.createForClass(Billing);
+
+BillingSchema.index({ createdAt: -1, mrn: -1 });

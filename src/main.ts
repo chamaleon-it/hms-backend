@@ -42,6 +42,7 @@ async function bootstrap() {
     origin: corsOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-lis-api-key'],
+    exposedHeaders: ['Content-Disposition'],
     credentials: true,
   });
   await app.listen(3001, '0.0.0.0');
