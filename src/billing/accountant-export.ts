@@ -2,9 +2,9 @@
  * Accountant billing CSV export.
  *
  * Categories follow the billing screen: procedure includes therapy.
- * Pharmacy GST matches the accountant PDF. SGST and CGST are each 2.5% of
- * the net billed amount (item totals minus the round-off fraction). Together
- * that is 5%. The file has those two columns and no combined GST column.
+ * Pharmacy tax is a share of the paid amount (cash + card + UPI):
+ * SGST = paid × 2.5%, CGST = paid × 2.5%, GST = SGST + CGST = paid × 5%.
+ * Line totals, round-off, discount, and the net billed amount are not the base.
  */
 
 export type AccountantExportCategory = 'pharmacy' | 'reception' | 'procedure';
@@ -158,7 +158,11 @@ const COLUMNS_BEFORE_TAX = [
   'Round Off (INR)',
 ];
 
-export const PHARMACY_TAX_COLUMNS = ['SGST 2.5% (INR)', 'CGST 2.5% (INR)'];
+export const PHARMACY_TAX_COLUMNS = [
+  'SGST 2.5% (INR)',
+  'CGST 2.5% (INR)',
+  'GST 5% (INR)',
+];
 
 const COLUMNS_AFTER_TAX = [
   'Discount (INR)',
@@ -232,6 +236,7 @@ export type AccountantCsvValues = {
   net: number;
   sgst: number;
   cgst: number;
+  gst: number;
   discount: number;
   paid: number;
   cash: number;
@@ -243,14 +248,19 @@ export type AccountantCsvValues = {
   kind: AccountantBillKind;
 };
 
-export function splitPharmacyGst(total: number): {
+/**
+ * Pharmacy CSV tax on money collected (cash + card + UPI).
+ * SGST = paid × 2.5 / 100, CGST = paid × 2.5 / 100, GST = SGST + CGST.
+ */
+export function splitPharmacyGst(paid: number): {
   sgst: number;
   cgst: number;
+  gst: number;
 } {
-  const amount = Number.isFinite(total) ? total : 0;
+  const amount = Number.isFinite(paid) ? paid : 0;
   const sgst = (amount * 2.5) / 100;
   const cgst = (amount * 2.5) / 100;
-  return { sgst, cgst };
+  return { sgst, cgst, gst: sgst + cgst };
 }
 
 export function fractionalRoundOff(amount: number): number {
@@ -609,7 +619,9 @@ export function selectExportRow(
   if (!matchesDoctor(doctor, query.doctor)) return null;
 
   const tax =
-    kind === 'pharmacy' ? splitPharmacyGst(amounts.net) : { sgst: 0, cgst: 0 };
+    kind === 'pharmacy'
+      ? splitPharmacyGst(amounts.paid)
+      : { sgst: 0, cgst: 0, gst: 0 };
   const createdAt = doc.createdAt ? new Date(doc.createdAt) : new Date(0);
 
   return {
@@ -626,6 +638,7 @@ export function selectExportRow(
     net: amounts.net,
     sgst: tax.sgst,
     cgst: tax.cgst,
+    gst: tax.gst,
     discount: amounts.discount,
     paid: amounts.paid,
     cash: amounts.cash,
@@ -694,7 +707,7 @@ export function accountantCsvRecord(
     moneyCell(row.roundOff),
   ];
   if (category === 'pharmacy') {
-    cells.push(moneyCell(row.sgst), moneyCell(row.cgst));
+    cells.push(moneyCell(row.sgst), moneyCell(row.cgst), moneyCell(row.gst));
   }
   cells.push(
     moneyCell(row.discount),

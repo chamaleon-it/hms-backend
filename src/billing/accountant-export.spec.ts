@@ -45,18 +45,22 @@ const infer = (user: { role?: string } | null | undefined) =>
   categoryFromCreator(user);
 
 describe('pharmacy GST split', () => {
-  it('is 2.5 percent SGST and 2.5 percent CGST of the net amount', () => {
+  it('is 2.5 percent SGST, 2.5 percent CGST, and 5 percent GST of the paid amount', () => {
     const tax = splitPharmacyGst(1620);
-    expect(tax.sgst).toBe(40.5);
-    expect(tax.cgst).toBe(40.5);
-    expect(tax.sgst + tax.cgst).toBe((1620 * 5) / 100);
+    expect(tax.sgst).toBe((1620 * 2.5) / 100);
+    expect(tax.cgst).toBe((1620 * 2.5) / 100);
+    expect(tax.gst).toBe(tax.sgst + tax.cgst);
+    expect(tax.gst).toBe((1620 * 5) / 100);
   });
 
-  it('uses the net amount after round-off, not the gross line total', () => {
+  it('uses cash plus card plus UPI, not the net billed amount or the line total', () => {
     const row = selectExportRow(
       pharmacy({
         items: [{ name: 'Syrup', quantity: 1, unitPrice: 100.4, total: 100.4 }],
-        cash: 100,
+        cash: 40,
+        card: 25,
+        upi: 15,
+        discount: 10,
         roundOff: true,
       }),
       query(),
@@ -66,14 +70,36 @@ describe('pharmacy GST split', () => {
     expect(row?.total).toBe(100.4);
     expect(row?.roundOff).toBe(0.4);
     expect(row?.net).toBe(100);
-    expect(row?.sgst).toBe(2.5);
-    expect(row?.cgst).toBe(2.5);
+    expect(row?.paid).toBe(80);
+    expect(row?.sgst).toBe((80 * 2.5) / 100);
+    expect(row?.cgst).toBe((80 * 2.5) / 100);
+    expect(row?.gst).toBe((80 * 5) / 100);
+    expect(row?.sgst).not.toBe((100 * 2.5) / 100);
+    expect(row?.sgst).not.toBe((100.4 * 2.5) / 100);
   });
 
-  it('follows a non-integer net amount', () => {
+  it('is zero when nothing was collected', () => {
     const row = selectExportRow(
       pharmacy({
         items: [{ name: 'Drops', quantity: 1, total: 354.76 }],
+        cash: 0,
+        card: 0,
+        upi: 0,
+      }),
+      query(),
+      infer,
+    );
+    expect(row?.net).toBe(354.76);
+    expect(row?.paid).toBe(0);
+    expect(row?.sgst).toBe(0);
+    expect(row?.cgst).toBe(0);
+    expect(row?.gst).toBe(0);
+  });
+
+  it('follows a non-integer paid amount', () => {
+    const row = selectExportRow(
+      pharmacy({
+        items: [{ name: 'Drops', quantity: 1, total: 400 }],
         cash: 354.76,
       }),
       query(),
@@ -81,20 +107,24 @@ describe('pharmacy GST split', () => {
     );
     expect(row?.sgst).toBe((354.76 * 2.5) / 100);
     expect(row?.cgst).toBe(row?.sgst);
+    expect(row?.gst).toBe(row!.sgst + row!.cgst);
   });
 
-  it('writes SGST and CGST as separate columns and no GST column', () => {
+  it('writes SGST, CGST, and GST 5% as their own columns', () => {
     const headers = accountantCsvHeaders('pharmacy');
     expect(headers).toEqual(expect.arrayContaining([...PHARMACY_TAX_COLUMNS]));
-    expect(headers).not.toContain('GST');
-    expect(headers).not.toContain('GST (INR)');
-    expect(headers.filter((header) => header === 'GST')).toHaveLength(0);
+    expect(headers).toContain('GST 5% (INR)');
+    const roundOff = headers.indexOf('Round Off (INR)');
+    expect(headers.slice(roundOff + 1, roundOff + 4)).toEqual([
+      ...PHARMACY_TAX_COLUMNS,
+    ]);
 
     const row = selectExportRow(pharmacy(), query(), infer);
     const line = accountantCsvRecord('pharmacy', row!, 1);
-    expect(line).toContain('40.50,40.50');
+    expect(line).toContain('40.50,40.50,81.00');
     expect(accountantCsvHeaderLine('pharmacy')).toContain('"SGST 2.5% (INR)"');
     expect(accountantCsvHeaderLine('pharmacy')).toContain('"CGST 2.5% (INR)"');
+    expect(accountantCsvHeaderLine('pharmacy')).toContain('"GST 5% (INR)"');
   });
 
   it('leaves GST columns off reception and procedure files', () => {
@@ -108,6 +138,7 @@ describe('pharmacy GST split', () => {
       const joined = accountantCsvHeaders(category).join(',');
       expect(joined).not.toContain('SGST');
       expect(joined).not.toContain('CGST');
+      expect(joined).not.toContain('GST');
     }
   });
 });
@@ -163,6 +194,7 @@ describe('accountant export rows', () => {
     expect(row?.kind).toBe('procedure');
     expect(row?.sgst).toBe(0);
     expect(row?.cgst).toBe(0);
+    expect(row?.gst).toBe(0);
     expect(
       selectExportRow(
         pharmacy({ billingCategory: 'Pharmacy', therapistName: 'Anita' }),
@@ -199,8 +231,10 @@ describe('accountant export rows', () => {
       infer,
     );
     expect(pharmacyRefund?.kind).toBe('pharmacy');
+    expect(pharmacyRefund?.paid).toBe(60);
     expect(pharmacyRefund?.sgst).toBe(1.5);
     expect(pharmacyRefund?.cgst).toBe(1.5);
+    expect(pharmacyRefund?.gst).toBe(3);
   });
 
   it('infers a legacy bill from the creator when it has no category', () => {
